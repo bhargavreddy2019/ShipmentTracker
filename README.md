@@ -1,27 +1,42 @@
-# ShipmentTracker
+ï»¿# ShipmentTracker
 
 A focused backend service for reliable shipment event ingestion and state tracking.
 Built with .NET 8, Clean Architecture, MediatR, EF Core + SQLite.
 
 ---
 
-## Quick Start
+## Quick Start â€” Run in 5 Minutes
 
 ### Prerequisites
-- .NET 8 SDK
-- Visual Studio 2022
+- .NET 8 SDK â€” https://dotnet.microsoft.com/download/dotnet/8.0
 
-### Run the project
-1. Open `ShipmentTracker.sln` in Visual Studio
-2. Set `ShipmentTracker.WebApi` as startup project
+### Option 1: Command Line
+```bash
+git clone https://github.com/bhargavreddy2019/ShipmentTracker.git
+cd ShipmentTracker
+dotnet restore
+dotnet run --project src/ShipmentTracker.WebApi
+```
+
+API available at: `http://localhost:5000`
+Swagger UI at: `http://localhost:5000/swagger`
+
+### Option 2: Visual Studio 2022
+1. Open `ShipmentTracker.sln`
+2. Right-click `ShipmentTracker.WebApi` â†’ Set as Startup Project
 3. Press F5
-4. Swagger UI opens at `https://localhost:{port}/swagger`
+4. Swagger UI opens automatically in browser
 
-Database is created automatically on first run.
+### Notes
+- Database (SQLite) is created automatically on first run
+- No external dependencies required â€” everything is self-contained
+- Default connection string: `Data Source=shipment_tracker.db`
 
-### Run tests
-- Press Ctrl+R, A in Visual Studio
-- All 32 tests should pass
+### Run Tests
+```bash
+dotnet test
+```
+Or in Visual Studio: **Ctrl+R, A** â€” all 32 tests should pass
 
 ---
 
@@ -34,7 +49,7 @@ Database is created automatically on first run.
 | GET | `/shipments/{shipmentId}/events` | Full event history |
 | GET | `/health` | Health check |
 
-### POST /shipment-events — Request Body
+### POST /shipment-events â€” Request Body
 
 ```json
 {
@@ -48,16 +63,16 @@ Database is created automatically on first run.
 }
 ```
 
-- `eventId` is optional — for partners that cannot provide a stable eventId,
+- `eventId` is optional â€” for partners that cannot provide a stable eventId,
   deduplication falls back to content hashing
-- `receivedAt` is optional — defaults to server time
+- `receivedAt` is optional â€” defaults to server time
 
 ### Responses
 
 | Code | Meaning |
 |------|---------|
 | 200 | Event accepted |
-| 409 | Duplicate event — still persisted for audit |
+| 409 | Duplicate event â€” still persisted for audit |
 | 400 | Validation failed |
 | 404 | Shipment not found |
 
@@ -66,7 +81,7 @@ Database is created automatically on first run.
 ## Problem Framing
 
 The client receives shipment events from courier webhooks. The hard problem
-is not storing events — it is producing a reliable current state view when:
+is not storing events â€” it is producing a reliable current state view when:
 
 - Duplicates arrive (same event sent twice or more)
 - Out-of-order events arrive (older event arrives after newer one processed)
@@ -74,9 +89,9 @@ is not storing events — it is producing a reliable current state view when:
 
 I framed this as two separate concerns:
 
-1. **Event store** — every received event is persisted, including duplicates
+1. **Event store** â€” every received event is persisted, including duplicates
    with a rejection reason. This is the immutable audit trail.
-2. **Shipment state** — a separate derived record holding the current resolved
+2. **Shipment state** â€” a separate derived record holding the current resolved
    status. Updated only from accepted events using OccurredAt as the
    authoritative ordering key.
 
@@ -121,28 +136,55 @@ for history but does not change state. Simple, deterministic, debuggable.
 
 ---
 
+## Design Choices and Trade-offs
+
+### Why occurredAt for state resolution?
+`occurredAt` represents physical reality. `receivedAt` is a network artifact.
+Ordering by `receivedAt` produces wrong results for delayed webhooks â€” a very
+common real-world scenario.
+
+### Why persist duplicate events?
+The brief explicitly requires an audit trail. Silently dropping duplicates
+makes debugging impossible â€” you cannot tell if an event was received and
+rejected, or never received at all.
+
+### Why two-tier deduplication?
+Stable-eventId partners get a fast precise check. Unstable-eventId partners
+get content-hash fallback. Both cases handled without requiring partners
+to change their behaviour.
+
+### Why SQLite?
+Zero infrastructure required to run. Engineers can clone and run immediately
+without Docker or a database server. Swap to PostgreSQL by changing the
+connection string â€” the repository abstraction makes this a one-file change.
+
+---
+
 ## Change Request Analysis
 
-**Requirement:** A new courier partner cannot provide a stable `eventId`.
-They resend the same update multiple times with different `receivedAt` values.
+### Requirement
+A new courier partner cannot provide a stable eventId. They resend the same
+update multiple times, sometimes with different receivedAt values.
+
+### Does the original design absorb this change cleanly?
+Yes â€” completely. No breaking changes were required.
 
 ### What changed
-Added explanatory comment to `ContentHashService` making the intentional
-exclusion of `receivedAt` explicit.
+Only an explanatory comment was added to `ContentHashService.Compute()`
+making the intentional exclusion of `receivedAt` explicit.
 
-### What stayed the same
-- Deduplication handler: already conditionally skips `ExternalEventId` check
-  when `EventId` is null, falling through to content-hash check
-- `ContentHashService`: already excluded `receivedAt` from the hash by design
-- `ShipmentEvent` entity: `ExternalEventId` was already nullable
-- Database schema: no migration needed
-
-### The original design absorbed this change completely.
+### What stayed the same and why
+- `IngestShipmentEventHandler` already skips eventId check when EventId is null
+- `ContentHashService` already excluded `receivedAt` from the hash by design
+- `ShipmentEvent.ExternalEventId` was already nullable
+- Database schema unchanged â€” no migration needed
+- All 32 tests pass unchanged
 
 ### What would still need handling in production
-1. Hash collision monitoring — alert if same hash produced by different events
+1. Hash collision monitoring and alerting
 2. Per-partner deduplication configuration
 3. Clock skew handling if `occurredAt` is also unreliable
+4. Performance optimisation for high-volume unstable partners
 
 ---
 
@@ -151,26 +193,8 @@ exclusion of `receivedAt` explicit.
 - SQLite not suitable for high-concurrency production workloads
 - No authentication on endpoints
 - No pagination on event history endpoint
-- Migrations run on startup — needs pre-deployment step in production CI/CD
+- Migrations run on startup â€” needs pre-deployment step in production CI/CD
 
 ---
 
 ## Project Structure
-
-```
-src/
-  ShipmentTracker.Domain/          # Entities, Enums, Interfaces, Exceptions
-  ShipmentTracker.Application/     # Commands, Queries, DTOs, Validators
-  ShipmentTracker.Infrastructure/  # EF Core, Repositories, ContentHashService
-  ShipmentTracker.WebApi/          # Controllers, Middleware, Program.cs
-
-tests/
-  ShipmentTracker.UnitTests/       # Domain + Application unit tests (Moq, xUnit)
-  ShipmentTracker.IntegrationTests/ # Full HTTP tests (WebApplicationFactory)
-
-docs/
-  README.md
-  ADR-001-state-resolution.md
-  ADR-002-deduplication-strategy.md
-  AI-development-process.md
-```
